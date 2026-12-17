@@ -60,11 +60,15 @@ MAIMAI_HEADFUL=1 .venv/bin/python -m maimai_bot.login --renew
 .venv/bin/python -m maimai_bot.chain
 ```
 
-定时的话用 cron：
+链里自带两件事，别绕过 `chain.py` 直接跑单个模块：
 
-```cron
-*/30 * * * * cd /path/to/maimai-earning-bot && .venv/bin/python -m maimai_bot.chain >> chain.log 2>&1
-```
+- **整链互斥**：一轮要跑几分钟，下一轮被 timer 拉起来时两个进程抢同一个浏览器
+  profile，第二轮会「profile 被占用」然后静默跳过——看起来是绿的，其实一个字都没干。
+  `chain.py` 入口有一把 `.chain.lock`，抢不到就退出。
+- **登录态预检**：脉脉会话只活 24 小时左右，服务器上没人能扫码。开跑前先探一次，
+  掉了就把二维码推给你扫，续上了再跑后面的。
+
+定时的话用 systemd timer 或 cron，见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
 ## 各种「坑」都写在代码里
 
@@ -74,6 +78,7 @@ MAIMAI_HEADFUL=1 .venv/bin/python -m maimai_bot.login --renew
 - 同一个浏览器 profile 不能被两个进程同时打开，撞上的现象是「未登录」不是报错
 - 聊天面板有时在 iframe 里，主文档扫不到
 - 发帖的话题面板自己有一个搜索框，顶部导航也有一个同名的
+- **话题名带标点时整句搜不到**（脉脉按词匹配），要退到剥掉标点的短句
 - 发布成功只认接口回执 id，发布框清空是乐观更新
 - 活动页的「当前积分：0」是没登录态的默认值，谁拿它当判据谁天天报假红
 

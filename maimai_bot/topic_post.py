@@ -135,6 +135,37 @@ def is_home_turf(topic: str) -> bool:
     return any(w in topic for w in HOME_TURF)
 
 
+def search_queries(topic: str) -> list[str]:
+    """候选搜索词，从最精确到最宽松。
+
+    **为什么不能直接拿话题名整句去搜**（2026-12-17 上云实测）：
+    话题名带标点时（「做了十几年开发，被裁后怎么找工作？」）脉脉搜索面板里
+    搜不到——它按词匹配，带问号的整句匹配不上。于是脚本判定「没选中话题」、
+    拒绝发布，白白浪费一篇写好的稿子。所以先剥标点，再退到去掉前缀的短句。
+    """
+    base = (topic or "").strip()
+    out = []
+    if base:
+        out.append(base)
+        # 剥掉句末标点和所有标点后的纯文字
+        stripped = re.sub(r"[？?！!，。,、；;：:\s]+$", "", base)
+        if stripped and stripped != base:
+            out.append(stripped)
+        # 再剥中间的标点，取最长的一段
+        parts = [p for p in re.split(r"[？?！!，。,、；;：:\s]+", stripped) if p]
+        if parts:
+            longest = max(parts, key=len)
+            if longest not in out:
+                out.append(longest)
+    # 去重保序
+    seen, uniq = set(), []
+    for q in out:
+        if q and q not in seen:
+            seen.add(q)
+            uniq.append(q)
+    return uniq
+
+
 def publish(page, topic: str, body: str) -> bool:
     """发一条带话题的帖子。成功判据只认发布接口回执里的 id。"""
     receipts = []
@@ -160,11 +191,12 @@ def publish(page, topic: str, body: str) -> bool:
 
     # 挂话题：面板自己有搜索框，顶部导航也有同 placeholder 的，按 y 区分
     ok_topic = False
-    try:
-        add = page.get_by_text("添加话题").first
-        if add.count() and add.is_visible():
-            add.click()
-            page.wait_for_timeout(2000)
+    for query in search_queries(topic):
+        try:
+            add = page.get_by_text("添加话题").first
+            if add.count() and add.is_visible():
+                add.click()
+                page.wait_for_timeout(2000)
             inputs = page.locator("input[placeholder='搜索']")
             target = None
             for i in range(inputs.count()):
@@ -172,21 +204,29 @@ def publish(page, topic: str, body: str) -> bool:
                 if box and box["y"] > 200:
                     target = inputs.nth(i)
                     break
-            if target is not None:
-                target.click()
-                page.keyboard.type(topic)
-                page.wait_for_timeout(3000)
-                rows = page.get_by_text(re.compile(r"\d+条帖子"))
-                if rows.count():
-                    rows.first.hover()
-                    page.wait_for_timeout(800)
-                    box = rows.first.bounding_box()
-                    if box:
-                        page.mouse.click(box["x"] - 30, box["y"] + box["height"] / 2)
-                        page.wait_for_timeout(2500)
-                        ok_topic = True
-    except Exception as e:
-        log.warning("挂话题异常：%s", str(e)[:120])
+            if target is None:
+                break
+            target.click()
+            target.fill("")
+            page.keyboard.type(query)
+            page.wait_for_timeout(3000)
+            rows = page.get_by_text(re.compile(r"\d+条帖子"))
+            if rows.count():
+                rows.first.hover()
+                page.wait_for_timeout(800)
+                box = rows.first.bounding_box()
+                if box:
+                    page.mouse.click(box["x"] - 30, box["y"] + box["height"] / 2)
+                    page.wait_for_timeout(2500)
+                    ok_topic = True
+                    log.info("用搜索词「%s」选中了话题", query)
+                    break
+            log.info("搜索词「%s」没搜到话题，换下一个候选", query)
+            # 关掉面板再试下一个
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(1500)
+        except Exception as e:
+            log.warning("挂话题异常（搜索词「%s」）：%s", query, str(e)[:120])
 
     if not ok_topic:
         log.error("没挂上话题，不发（发到话题外面等于白发）")

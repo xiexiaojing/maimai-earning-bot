@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -123,3 +124,38 @@ def renew(dry_run: bool = False) -> int:
             return 1
         finally:
             ctx.close()
+
+
+def check() -> int:
+    """只探登录态，不改任何东西。退出码 0＝已登录，2＝未登录。
+
+    输出用固定措辞（"已登录" / "未登录"），chain.py 靠它判断，别改成别的说法。
+    """
+    from playwright.sync_api import sync_playwright
+    with profile_lock("maimai", wait=300), sync_playwright() as pw:
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir=str(PROFILE_ROOT / "maimai"), headless=True,
+            viewport={"width": 1400, "height": 1000}, user_agent=REAL_UA)
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            ok = logged_in(page)
+        finally:
+            ctx.close()
+    print("已登录" if ok else "未登录")
+    return 0 if ok else 2
+
+
+def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true", help="只探登录态")
+    ap.add_argument("--renew", action="store_true", help="登录态没了就扫码续登")
+    ap.add_argument("--dry-run", action="store_true", help="只截二维码不发通知")
+    args = ap.parse_args()
+    if args.check:
+        return check()
+    return renew(dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

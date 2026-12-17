@@ -1,0 +1,12 @@
+# 私活/本地运行产物，不进版本库
+.env
+.venv/
+*.log
+*.json
+!package.json
+__pycache__/
+*.pyc
+.pytest_cache/
+notify_fallback.log
+earn_latest.md
+qr-*.png

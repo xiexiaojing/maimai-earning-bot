@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .config import require_real_name
 from .notify import notify
+from . import topics as topics_mod
 from .session import MAIMAI_HEADFUL, PROFILE_ROOT, ProfileBusy, REAL_UA, profile_lock
 
 log = logging.getLogger("maimai_bot.topic_post")
@@ -253,6 +254,11 @@ def publish(page, topic: str, body: str) -> bool:
 
 
 def run(dry_run: bool = False, topics: list[str] | None = None) -> int:
+    """发一条活动话题帖。
+
+    话题来源：手工清单（topics.json，只填 id）+ 命令行 --topic。
+    真名由官方 get-topics 接口补（见 topics.py 的说明）。
+    """
     state = load_state()
     if posted_today(state):
         log.info("今天已经发过了，退出")
@@ -260,44 +266,42 @@ def run(dry_run: bool = False, topics: list[str] | None = None) -> int:
     if not in_send_window():
         log.info("不在 09:00–21:00，晚点再发")
         return 0
-    if not topics:
-        log.info("没有指定话题（--topic），先不动")
-        return 0
 
-    topic = next((t for t in topics if is_home_turf(t)), None)
-    if topic is None:
-        log.info("这期没有本行话题，今天不发")
-        return 0
+    from playwright.sync_api import sync_playwright
+    with profile_lock("maimai", wait=120), sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            user_data_dir=str(PROFILE_ROOT / "maimai"),
+            headless=not MAIMAI_HEADFUL,
+            viewport={"width": 1500, "height": 1100}, user_agent=REAL_UA)
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            if "/platform/login" in (page.goto(HOME_FEED) and page.url or ""):
+                notify("脉脉活动帖", "登录态过期，这轮没发")
+                return 2
 
-    body = clean_body(write_body(topic))
-    if not body_ok(body):
-        notify("脉脉活动帖", f"话题「{topic}」正文没过硬闸，今天没发")
-        return 1
-    if dry_run:
-        log.info("dry-run，正文：\n%s", body)
-        return 0
+            # 话题：清单 + 命令行。清单里的 id 由接口换成真名。
+            candidates = topics_mod.resolve(page, extra_titles=topics)
+            onbeat = [(tid, name) for tid, name in candidates if is_home_turf(name)]
+            if not onbeat:
+                log.info("这期没有本行话题，今天不发")
+                return 0
+            topic = onbeat[0][1]
+            log.info("本轮话题：%s", topic)
 
-    real = require_real_name()
-    try:
-        from playwright.sync_api import sync_playwright
-        with profile_lock("maimai", wait=120), sync_playwright() as p:
-            ctx = p.chromium.launch_persistent_context(
-                user_data_dir=str(PROFILE_ROOT / "maimai"),
-                headless=not MAIMAI_HEADFUL,
-                viewport={"width": 1500, "height": 1100}, user_agent=REAL_UA)
-            try:
-                page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                if "/platform/login" in (page.goto(HOME_FEED) and page.url or ""):
-                    notify("脉脉活动帖", "登录态过期，这轮没发")
-                    return 2
-                if not publish(page, topic, body):
-                    notify("脉脉活动帖", f"话题「{topic}」没发出去")
-                    return 1
-            finally:
-                ctx.close()
-    except ProfileBusy:
-        log.warning("profile 被占，算安全失败")
-        return 0
+            body = clean_body(write_body(topic))
+            if not body_ok(body):
+                notify("脉脉活动帖", f"话题「{topic}」正文没过硬闸，今天没发")
+                return 1
+            if dry_run:
+                log.info("dry-run，正文：\n%s", body)
+                return 0
+
+            require_real_name()
+            if not publish(page, topic, body):
+                notify("脉脉活动帖", f"话题「{topic}」没发出去")
+                return 1
+        finally:
+            ctx.close()
 
     mark_posted(state)
     notify("脉脉活动帖", f"已在话题「{topic}」下发了一条")

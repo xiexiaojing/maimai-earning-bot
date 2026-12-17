@@ -4,6 +4,7 @@
 *.log
 *.json
 !package.json
+!topics.json
 __pycache__/
 *.pyc
 .pytest_cache/
